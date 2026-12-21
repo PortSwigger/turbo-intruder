@@ -291,7 +291,13 @@ class TurboIntruderFrame(inputReq: IHttpRequestResponse, val selectionBounds: In
                     }
                 }
             }
+            val saveAsButton = JButton("Save as...")
+            saveAsButton.toolTipText = "Save the script in the editor to a new file"
+            saveAsButton.addActionListener {
+                saveScriptAs(codeCombo, textEditor.text, saveButton)
+            }
             val topPanel = JPanel(BorderLayout())
+            topPanel.border = BorderFactory.createEmptyBorder(8, 10, 8, 10)
 
             // Host/Port/Protocol controls
             val initialService = req.httpService
@@ -300,7 +306,7 @@ class TurboIntruderFrame(inputReq: IHttpRequestResponse, val selectionBounds: In
             val protocolCombo = JComboBox(arrayOf("http", "https"))
             protocolCombo.selectedItem = initialService.protocol
 
-            val leftPanel = JPanel(FlowLayout(FlowLayout.LEFT))
+            val leftPanel = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0))
             leftPanel.add(JLabel("Host:"))
             leftPanel.add(hostField)
             leftPanel.add(JLabel("Port:"))
@@ -310,7 +316,7 @@ class TurboIntruderFrame(inputReq: IHttpRequestResponse, val selectionBounds: In
 
             val rightPanel = JPanel(GridBagLayout())
             val gbc = GridBagConstraints()
-            gbc.insets = Insets(0, 4, 0, 0)
+            gbc.insets = Insets(0, 8, 0, 0)
             gbc.gridy = 0
             gbc.gridx = 0
             gbc.weightx = 1.0
@@ -324,6 +330,9 @@ class TurboIntruderFrame(inputReq: IHttpRequestResponse, val selectionBounds: In
 
             gbc.gridx = 2
             rightPanel.add(saveButton, gbc)
+
+            gbc.gridx = 3
+            rightPanel.add(saveAsButton, gbc)
 
             topPanel.add(leftPanel, BorderLayout.WEST)
             topPanel.add(rightPanel, BorderLayout.CENTER)
@@ -348,7 +357,7 @@ class TurboIntruderFrame(inputReq: IHttpRequestResponse, val selectionBounds: In
             textEditor.setEditable(true)
 
             codeCombo.addActionListener {
-                if(codeCombo.itemCount > 0 && !(codeCombo.getSelectedItem() is JSeparator)) {
+                if(!updatingCombo && codeCombo.itemCount > 0 && !(codeCombo.getSelectedItem() is JSeparator)) {
                     if (codeCombo.selectedIndex == 0) {
                         saveButton.isEnabled = false;
                         textEditor.text = getDefaultScript()
@@ -494,6 +503,79 @@ class TurboIntruderFrame(inputReq: IHttpRequestResponse, val selectionBounds: In
                 button.requestFocusInWindow()
             }
         }
+    }
+
+    // True while the combo is being changed programmatically, so its listener doesn't swap the
+    // editor contents for the selected file.
+    private var updatingCombo = false
+
+    private fun saveScriptAs(codeCombo: JComboBox<Any>, script: String, saveButton: JButton) {
+        val scriptsPath = Utils.callbacks.loadExtensionSetting("scriptsPath")
+        val scriptsDir = if (!scriptsPath.isNullOrEmpty() && File(scriptsPath).isDirectory) File(scriptsPath) else null
+
+        val chooser = JFileChooser(scriptsDir)
+        chooser.dialogTitle = "Save script as"
+        val current = codeCombo.selectedItem
+        if (current is DirectoryItem) {
+            chooser.selectedFile = File(current.fullPath)
+        } else {
+            chooser.selectedFile = File(scriptsDir ?: chooser.currentDirectory, "script.py")
+        }
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return
+        }
+
+        val chosen = chooser.selectedFile
+        val target = File(chosen.parentFile, ScriptFiles.withDefaultExtension(chosen.name))
+        if (target.exists()) {
+            val answer = JOptionPane.showConfirmDialog(
+                this, "${target.name} already exists. Replace it?", "Save script as",
+                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE
+            )
+            if (answer != JOptionPane.YES_OPTION) {
+                return
+            }
+        }
+
+        try {
+            Files.write(target.toPath(), script.toByteArray())
+        } catch (e: IOException) {
+            JOptionPane.showMessageDialog(this, "Failed to save ${target.name}: ${e.message}", "Save script as", JOptionPane.ERROR_MESSAGE)
+            return
+        }
+
+        // With no scripts dir configured, adopt the folder the script was saved to so it shows up in the list.
+        var dir = scriptsDir
+        if (dir == null) {
+            dir = target.absoluteFile.parentFile
+            Utils.callbacks.saveExtensionSetting("scriptsPath", dir.absolutePath)
+        }
+        if (!ScriptFiles.isDirectlyIn(target, dir)) {
+            return // saved outside the scripts dir; nothing in the list to select
+        }
+
+        updatingCombo = true
+        try {
+            if (scriptsDir == null) {
+                readScriptDirectories(codeCombo)
+            } else {
+                val items = (0 until codeCombo.itemCount).map { codeCombo.getItemAt(it) }
+                if (items.none { it is DirectoryItem && it.name == target.name }) {
+                    val sepIndex = items.indexOfFirst { it is JSeparator }.let { if (it < 0) items.size else it }
+                    val names = items.subList(1, sepIndex).map { it.toString() }
+                    codeCombo.insertItemAt(
+                        DirectoryItem(dir.absolutePath + "/" + target.name, target.name),
+                        1 + ScriptFiles.insertIndex(names, target.name)
+                    )
+                }
+            }
+            val saved = (0 until codeCombo.itemCount).map { codeCombo.getItemAt(it) }
+                .first { it is DirectoryItem && it.name == target.name }
+            codeCombo.selectedItem = saved
+        } finally {
+            updatingCombo = false
+        }
+        saveButton.isEnabled = true
     }
 
     fun getBurpFrame(): Frame? {
